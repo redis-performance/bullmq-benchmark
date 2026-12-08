@@ -21,6 +21,8 @@ use tokio::sync::{mpsc, oneshot, watch};
     about = "BullMQ protocol load benchmark — measures job throughput and latency against any Redis endpoint"
 )]
 struct Cli {
+    #[command(flatten)]
+    handshake: bench_tls::Options,
     /// Redis URL (takes precedence over --host/--port).
     /// Defaults to db 13 (matching sidekiq-benchmark's safety convention — BullMQ
     /// itself has no special default database) to avoid colliding with application
@@ -747,6 +749,7 @@ fn validate_cli(cli: &Cli) -> Result<()> {
 /// elsewhere in the process, which is fine (not a bug) rather than something
 /// to `.expect()` away — this makes the function safe to call from more than
 /// one test in the same test binary, not just from `main()`.
+#[cfg(test)]
 fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
@@ -755,8 +758,6 @@ fn install_crypto_provider() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    install_crypto_provider();
-
     let cli = Cli::parse();
 
     validate_cli(&cli)?;
@@ -773,6 +774,13 @@ async fn main() -> Result<()> {
     }
 
     let url = build_redis_url(&cli)?;
+    let parsed = url::Url::parse(&url)?;
+    let tls_summary = bench_tls::initialize(
+        &cli.handshake,
+        parsed.scheme() == "rediss",
+        parsed.fragment() == Some("insecure"),
+        &cli.latency_percentiles,
+    )?;
     let display_url = redact_url(&url);
 
     // Warn loudly that certificate verification is off — this is the whole point of
@@ -995,9 +1003,11 @@ async fn main() -> Result<()> {
         eprintln!("warning: one or more trials timed out — results are incomplete");
     }
     if any_trial_failed || any_timeout {
+        drop(tls_summary);
         std::process::exit(1);
     }
 
+    tls_summary.finish()?;
     Ok(())
 }
 
@@ -1076,6 +1086,7 @@ mod tests {
         // leaking the password to stderr/CI logs via anyhow's default error
         // printing.
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://:hunter2secret@bad host/0".into(),
             host: None,
             port: None,
@@ -1106,6 +1117,7 @@ mod tests {
     #[test]
     fn build_redis_url_encodes_special_chars_in_password() {
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/0".into(),
             host: None,
             port: None,
@@ -1137,6 +1149,7 @@ mod tests {
     #[test]
     fn build_redis_url_upgrades_scheme_with_tls() {
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/0".into(),
             host: None,
             port: None,
@@ -1164,6 +1177,7 @@ mod tests {
     #[test]
     fn build_redis_url_appends_insecure_fragment_with_tls_and_insecure() {
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/0".into(),
             host: None,
             port: None,
@@ -1201,6 +1215,7 @@ mod tests {
         // safe standalone regardless: never emit `#insecure` on a plain
         // (non-TLS) redis:// URL.
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/0".into(),
             host: None,
             port: None,
@@ -1232,6 +1247,7 @@ mod tests {
     #[test]
     fn build_redis_url_host_port_override() {
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/0".into(),
             host: Some("10.0.0.1".into()),
             port: Some(6380),
@@ -1313,6 +1329,7 @@ mod tests {
 
     fn base_cli() -> Cli {
         Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/13".into(),
             host: None,
             port: None,
@@ -1554,6 +1571,7 @@ mod tests {
         // has one, so --db was silently ignored -- and db 13 does not exist on Redis Cluster or
         // most managed Redis, making `--db 0` both the documented workaround and a no-op.
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/13".into(),
             host: None,
             port: None,
@@ -1580,6 +1598,7 @@ mod tests {
     #[test]
     fn omitted_db_keeps_the_url_db() {
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379/7".into(),
             host: None,
             port: None,
@@ -1606,6 +1625,7 @@ mod tests {
     #[test]
     fn omitted_db_and_pathless_url_falls_back_to_13() {
         let cli = Cli {
+            handshake: Default::default(),
             url: "redis://127.0.0.1:6379".into(),
             host: None,
             port: None,
